@@ -1,0 +1,13 @@
+.venv/
+__pycache__/
+*.pyc
+
+# Output files
+*.transcript.txt
+*.segments.json
+*.identified.json
+*.identified.txt
+*.speaker_map.json
+
+# Speaker profiles contain voice embeddings — share deliberately
+speaker_profiles.json

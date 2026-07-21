@@ -1,0 +1,152 @@
+import argparse
+import os
+import sys
+import warnings
+from pathlib import Path
+import whisperx
+import torch
+from speaker_id import _load_audio, _find_tool
+
+def format_timestamp(seconds: float) -> str:
+    h = int(seconds // 3600)
+    m = int((seconds % 3600) // 60)
+    s = int(seconds % 60)
+    return f"{h:02d}:{m:02d}:{s:02d}"
+
+def main():
+    warnings.filterwarnings("ignore", category=UserWarning, module="pyannote")
+    parser = argparse.ArgumentParser(description="Transcribe a meeting with diarization.")
+    parser.add_argument("input", help="Path to audio/video file (mkv, mp4, wav, etc.)")
+    parser.add_argument("--model", default="large-v3", help="Whisper model size")
+    parser.add_argument("--language", default="en", help="Language code, or 'auto'")
+    parser.add_argument("--min-speakers", type=int, default=None)
+    parser.add_argument("--max-speakers", type=int, default=None)
+    parser.add_argument("--output-dir", default=None, help="Defaults to input file's folder")
+    parser.add_argument("--profiles", default=None,
+                        help="Speaker profiles JSON for auto-identification (from speaker_id.py)")
+    parser.add_argument("--id-threshold", type=float, default=0.65,
+                        help="Cosine similarity threshold for speaker ID (default: 0.65)")
+    args = parser.parse_args()
+
+    input_path = Path(args.input).resolve()
+    if not input_path.exists():
+        sys.exit(f"File not found: {input_path}")
+
+    output_dir = Path(args.output_dir) if args.output_dir else input_path.parent
+    output_dir.mkdir(parents=True, exist_ok=True)
+    stem = input_path.stem
+
+    hf_token = (os.environ.get("HF_TOKEN") or "").strip()
+    if not hf_token:
+        sys.exit("HF_TOKEN environment variable not set.")
+
+    device = "cuda" if torch.cuda.is_available() else "cpu"
+    compute_type = "float16" if device == "cuda" else "int8"
+    print(f"[1/4] Loading Whisper {args.model} on {device} ({compute_type})...")
+
+    model = whisperx.load_model(
+        args.model,
+        device=device,
+        compute_type=compute_type,
+        language=None if args.language == "auto" else args.language,
+    )
+
+    print(f"[2/4] Transcribing {input_path.name}...")
+    audio = _load_audio(str(input_path))
+    result = model.transcribe(audio, batch_size=16)
+    detected_language = result["language"]
+    print(f"      Detected language: {detected_language}")
+
+    # Free VRAM before loading next model
+    del model
+    torch.cuda.empty_cache()
+
+    print("[3/4] Aligning word-level timestamps...")
+    align_model, metadata = whisperx.load_align_model(
+        language_code=detected_language, device=device
+    )
+    result = whisperx.align(
+        result["segments"], align_model, metadata, audio, device,
+        return_char_alignments=False,
+    )
+    del align_model
+    torch.cuda.empty_cache()
+
+    print("[4/4] Running speaker diarization...")
+    diarize_model = whisperx.diarize.DiarizationPipeline(
+        token=hf_token, device=device
+    )
+    return_emb = args.profiles is not None
+    diarize_result = diarize_model(
+        audio,
+        min_speakers=args.min_speakers,
+        max_speakers=args.max_speakers,
+        return_embeddings=return_emb,
+    )
+    if return_emb:
+        diarize_segments, speaker_embeddings = diarize_result
+    else:
+        diarize_segments = diarize_result
+        speaker_embeddings = None
+
+    result = whisperx.assign_word_speakers(diarize_segments, result)
+
+    # Auto-identify speakers if profiles provided
+    name_map = None
+    if args.profiles and speaker_embeddings:
+        from speaker_id import load_profiles, identify_speakers
+        profiles = load_profiles(args.profiles)
+        if profiles.get("speakers"):
+            matches = identify_speakers(speaker_embeddings, profiles, threshold=args.id_threshold)
+            name_map = {}
+            for label in speaker_embeddings:
+                if label in matches:
+                    name, score = matches[label]
+                    name_map[label] = name
+                    print(f"      {label} -> {name} ({score:.3f})")
+                else:
+                    name_map[label] = label
+                    print(f"      {label} -> (unknown)")
+            for seg in result["segments"]:
+                old = seg.get("speaker", "")
+                seg["speaker"] = name_map.get(old, old)
+                for word in seg.get("words", []):
+                    old_w = word.get("speaker", "")
+                    word["speaker"] = name_map.get(old_w, old_w)
+
+    # Write a readable transcript
+    txt_path = output_dir / f"{stem}.transcript.txt"
+    with txt_path.open("w", encoding="utf-8") as f:
+        current_speaker = None
+        current_start = None
+        buffer = []
+
+        def flush():
+            if buffer and current_speaker is not None:
+                f.write(f"[{format_timestamp(current_start)}] {current_speaker}: "
+                        f"{' '.join(buffer).strip()}\n\n")
+
+        for seg in result["segments"]:
+            speaker = seg.get("speaker", "UNKNOWN")
+            text = seg.get("text", "").strip()
+            if not text:
+                continue
+            if speaker != current_speaker:
+                flush()
+                buffer = [text]
+                current_speaker = speaker
+                current_start = seg["start"]
+            else:
+                buffer.append(text)
+        flush()
+
+    # Also write raw segments as JSON for later processing
+    import json
+    json_path = output_dir / f"{stem}.segments.json"
+    with json_path.open("w", encoding="utf-8") as f:
+        json.dump(result["segments"], f, indent=2, ensure_ascii=False)
+
+    print(f"\nDone.\n  Transcript: {txt_path}\n  Segments:   {json_path}")
+
+if __name__ == "__main__":
+    main()
