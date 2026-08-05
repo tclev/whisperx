@@ -4,16 +4,17 @@ Transcribes audio/video files with word-level timestamps, speaker diarization, a
 
 ## Prerequisites
 
-- Python 3.10–3.12
-- An NVIDIA GPU (recommended) or CPU
-- [ffmpeg](https://ffmpeg.org/) — install via `winget install ffmpeg` on Windows
+- **Python 3.10–3.13** (whisperx does not yet support 3.14 — check with `python --version`)
+- An NVIDIA GPU (recommended) or CPU. Apple Silicon works CPU-only.
+- [ffmpeg](https://ffmpeg.org/) — `winget install ffmpeg` on Windows, `brew install ffmpeg` on macOS
 - A [Hugging Face](https://huggingface.co/) account and access token
   - Accept the model terms at: https://huggingface.co/pyannote/speaker-diarization-community-1
 
 ## Setup
 
 ```bash
-# 1. Create and activate a virtual environment
+# 1. Create and activate a virtual environment (use python3.12 or python3.13 explicitly if
+#    your default `python` resolves to 3.14 or newer)
 python -m venv .venv
 
 # Windows
@@ -21,10 +22,18 @@ python -m venv .venv
 # macOS / Linux
 source .venv/bin/activate
 
-# 2. Install dependencies
+# 2. Install PyTorch — pick ONE:
+
+# Windows / Linux with an NVIDIA GPU (CUDA 12.8):
+pip install torch torchaudio --extra-index-url https://download.pytorch.org/whl/cu128
+
+# macOS or CPU-only:
+pip install torch torchaudio
+
+# 3. Install the rest of the dependencies
 pip install -r requirements.txt
 
-# 3. Set your Hugging Face token
+# 4. Set your Hugging Face token
 # Windows (PowerShell)
 $env:HF_TOKEN = "hf_your_token_here"
 # macOS / Linux
@@ -96,12 +105,17 @@ The `--threshold` flag on `identify` controls match sensitivity (default: 0.65, 
 
 ---
 
-### CPU-only setup
+### Troubleshooting
 
-If you don't have an NVIDIA GPU, edit `requirements.txt` and replace `cu128` with `cpu`:
-
+**`ERROR: Could not find a version that satisfies the requirement whisperx`**
+Your Python version is too new (3.14+) or too old (<3.10). Recreate the venv with Python 3.12 or 3.13:
+```bash
+# macOS, via pyenv
+brew install pyenv
+pyenv install 3.12
+pyenv local 3.12
+python -m venv .venv
 ```
---extra-index-url https://download.pytorch.org/whl/cpu
-```
 
-Transcription will be slower but otherwise fully functional.
+**CPU-only / no NVIDIA GPU**
+Just run `pip install torch torchaudio` (no `--extra-index-url`) in step 2 above. Transcription will be slower but otherwise fully functional.

@@ -1,7 +1,13 @@
-# PyTorch with CUDA 12.8 — change cu128 to cpu if no NVIDIA GPU
---extra-index-url https://download.pytorch.org/whl/cu128
-torch>=2.8.0
-torchaudio>=2.8.0
+# PyTorch — choose ONE of the install commands below, then run:
+#   pip install -r requirements.txt
+#
+# Windows / Linux with NVIDIA GPU (CUDA 12.8):
+#   pip install torch torchaudio --extra-index-url https://download.pytorch.org/whl/cu128
+#
+# macOS or CPU-only:
+#   pip install torch torchaudio
+#
+# After installing PyTorch, install the rest:
 
 # Core
 whisperx>=3.8.6
