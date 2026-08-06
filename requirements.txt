@@ -1,5 +1,8 @@
-# PyTorch with CUDA 12.8 — change cu128 to cpu if no NVIDIA GPU
---extra-index-url https://download.pytorch.org/whl/cu128
+# PyTorch install options:
+# - Apple Silicon: leave this commented; the standard PyPI wheel uses MPS.
+# - CPU-only: uncomment this line to use the PyTorch CPU index.
+# - NVIDIA CUDA 12.8: uncomment it and change "cpu" to "cu128".
+#--extra-index-url https://download.pytorch.org/whl/cpu
 torch>=2.8.0
 torchaudio>=2.8.0
 

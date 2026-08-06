@@ -6,20 +6,25 @@ auto-identifies them in future transcriptions using cosine similarity
 on pyannote speaker embeddings.
 
 Usage:
+  # Uses speaker_profiles.json by default.
+
   # Enroll speakers from a diarized recording (interactive labeling)
-  python speaker_id.py enroll meeting.mkv --profiles speakers.json
+  python speaker_id.py enroll meeting.mkv
 
   # Enroll with pre-assigned labels (skip interactive prompt)
-  python speaker_id.py enroll meeting.mkv --profiles speakers.json --labels "SPEAKER_00=Alice" "SPEAKER_01=Bob"
+  python speaker_id.py enroll meeting.mkv --labels "SPEAKER_00=Alice" "SPEAKER_01=Bob"
 
   # Identify speakers in a new recording and relabel the transcript
-  python speaker_id.py identify meeting2.mkv --profiles speakers.json
+  python speaker_id.py identify meeting2.mkv
 
   # List enrolled speakers
-  python speaker_id.py list --profiles speakers.json
+  python speaker_id.py list
 
   # Remove a speaker
-  python speaker_id.py remove Alice --profiles speakers.json
+  python speaker_id.py remove Alice
+
+  # To use a different profile file, put --profiles before the subcommand:
+  python speaker_id.py --profiles profiles/game-a.json enroll meeting.mkv
 """
 
 import argparse
@@ -41,6 +46,41 @@ import whisperx.diarize
 warnings.filterwarnings("ignore", category=UserWarning, module="pyannote")
 
 DEFAULT_PROFILES = "speaker_profiles.json"
+
+
+def resolve_asr_device() -> str:
+    """Return a device supported by faster-whisper/CTranslate2."""
+    return "cuda" if torch.cuda.is_available() else "cpu"
+
+
+def resolve_torch_device(preference: str = "auto") -> str:
+    """Return the PyTorch device for alignment and diarization."""
+    mps_backend = getattr(torch.backends, "mps", None)
+    mps_available = mps_backend is not None and mps_backend.is_available()
+
+    if preference == "cpu":
+        return "cpu"
+
+    if preference == "mps":
+        if not mps_available:
+            sys.exit("MPS was requested but is not available in this Python environment.")
+        return "mps"
+
+    if torch.cuda.is_available():
+        return "cuda"
+
+    if mps_available:
+        return "mps"
+
+    return "cpu"
+
+
+def empty_device_cache(device: str) -> None:
+    """Release cached allocations for a PyTorch device."""
+    if device == "cuda":
+        torch.cuda.empty_cache()
+    elif device == "mps":
+        torch.mps.empty_cache()
 
 
 def cosine_similarity(a: list[float], b: list[float]) -> float:
@@ -211,7 +251,7 @@ def cmd_enroll(args):
     if not hf_token:
         sys.exit("HF_TOKEN environment variable not set.")
 
-    device = "cuda" if torch.cuda.is_available() else "cpu"
+    device = resolve_torch_device(args.torch_device)
     embeddings, diarize_df = extract_embeddings(
         args.input, hf_token, device,
         min_speakers=args.min_speakers,
@@ -266,7 +306,7 @@ def cmd_identify(args):
     if not profiles.get("speakers"):
         sys.exit(f"No enrolled speakers in {args.profiles}. Run 'enroll' first.")
 
-    device = "cuda" if torch.cuda.is_available() else "cpu"
+    device = resolve_torch_device(args.torch_device)
     embeddings, _ = extract_embeddings(
         args.input, hf_token, device,
         min_speakers=args.min_speakers,
@@ -374,6 +414,12 @@ def main():
     )
     parser.add_argument("--profiles", default=DEFAULT_PROFILES,
                         help=f"Path to speaker profiles JSON (default: {DEFAULT_PROFILES})")
+    parser.add_argument(
+        "--torch-device",
+        choices=("auto", "cpu", "mps"),
+        default="auto",
+        help="PyTorch device for diarization (default: auto)",
+    )
     sub = parser.add_subparsers(dest="command", required=True)
 
     # enroll

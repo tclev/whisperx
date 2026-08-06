@@ -4,8 +4,12 @@ import sys
 import warnings
 from pathlib import Path
 import whisperx
-import torch
-from speaker_id import _load_audio, _find_tool
+from speaker_id import (
+    _load_audio,
+    empty_device_cache,
+    resolve_asr_device,
+    resolve_torch_device,
+)
 
 def format_timestamp(seconds: float) -> str:
     h = int(seconds // 3600)
@@ -24,6 +28,12 @@ def main():
     parser.add_argument("--output-dir", default=None, help="Defaults to input file's folder")
     parser.add_argument("--profiles", default=None,
                         help="Speaker profiles JSON for auto-identification (from speaker_id.py)")
+    parser.add_argument(
+        "--torch-device",
+        choices=("auto", "cpu", "mps"),
+        default="auto",
+        help="PyTorch device for alignment/diarization (default: auto)",
+    )
     parser.add_argument("--id-threshold", type=float, default=0.65,
                         help="Cosine similarity threshold for speaker ID (default: 0.65)")
     args = parser.parse_args()
@@ -40,13 +50,18 @@ def main():
     if not hf_token:
         sys.exit("HF_TOKEN environment variable not set.")
 
-    device = "cuda" if torch.cuda.is_available() else "cpu"
-    compute_type = "float16" if device == "cuda" else "int8"
-    print(f"[1/4] Loading Whisper {args.model} on {device} ({compute_type})...")
+    asr_device = resolve_asr_device()
+    torch_device = resolve_torch_device(args.torch_device)
+    compute_type = "float16" if asr_device == "cuda" else "int8"
+    print(
+        f"[1/4] Loading Whisper {args.model} on "
+        f"{asr_device} ({compute_type}); "
+        f"PyTorch stages on {torch_device}..."
+    )
 
     model = whisperx.load_model(
         args.model,
-        device=device,
+        device=asr_device,
         compute_type=compute_type,
         language=None if args.language == "auto" else args.language,
     )
@@ -59,22 +74,22 @@ def main():
 
     # Free VRAM before loading next model
     del model
-    torch.cuda.empty_cache()
+    empty_device_cache(asr_device)
 
     print("[3/4] Aligning word-level timestamps...")
     align_model, metadata = whisperx.load_align_model(
-        language_code=detected_language, device=device
+        language_code=detected_language, device=torch_device
     )
     result = whisperx.align(
-        result["segments"], align_model, metadata, audio, device,
+        result["segments"], align_model, metadata, audio, torch_device,
         return_char_alignments=False,
     )
     del align_model
-    torch.cuda.empty_cache()
+    empty_device_cache(torch_device)
 
     print("[4/4] Running speaker diarization...")
     diarize_model = whisperx.diarize.DiarizationPipeline(
-        token=hf_token, device=device
+        token=hf_token, device=torch_device
     )
     return_emb = args.profiles is not None
     diarize_result = diarize_model(

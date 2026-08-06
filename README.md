@@ -5,7 +5,7 @@ Transcribes audio/video files with word-level timestamps, speaker diarization, a
 ## Prerequisites
 
 - Python 3.10–3.12
-- An NVIDIA GPU (recommended) or CPU
+- An NVIDIA GPU, Apple Silicon Mac, or CPU
 - [ffmpeg](https://ffmpeg.org/) — install via `winget install ffmpeg` on Windows
 - A [Hugging Face](https://huggingface.co/) account and access token
   - Accept the model terms at: https://huggingface.co/pyannote/speaker-diarization-community-1
@@ -48,13 +48,26 @@ Options:
 --min-speakers / --max-speakers   Constrain speaker count
 --output-dir  Write output to a specific folder
 --profiles    Path to a speaker profiles JSON for auto-identification
+--torch-device PyTorch device for alignment/diarization: auto, cpu, or mps
 ```
+
+On Apple Silicon, `--torch-device auto` keeps Whisper transcription on the
+CPU using INT8 CTranslate2 inference and uses MPS for PyTorch-based alignment
+and diarization when available. Use `--torch-device cpu` to disable MPS, or
+`--torch-device mps` to require MPS.
 
 ---
 
 ### Speaker identification
 
 Build a profile database of known speakers so future transcripts use real names instead of `SPEAKER_00`.
+
+`speaker_id.py` uses `speaker_profiles.json` by default. To use a different
+profile file, place `--profiles <file>.json` before the subcommand, for example:
+
+```bash
+python speaker_id.py --profiles profiles/game-a.json enroll "meeting.mp3"
+```
 
 **1. Enroll speakers from a known recording:**
 
