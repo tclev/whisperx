@@ -4,6 +4,7 @@ from unittest.mock import Mock, patch
 import numpy as np
 
 import asr
+import transcribe
 
 
 class ASRAdapterTests(unittest.TestCase):
@@ -97,6 +98,40 @@ class ASRAdapterTests(unittest.TestCase):
             "word_timestamps": False,
             "verbose": False,
         })
+
+    def test_mlx_transcription_error_raises_asr_error_without_fallback(self):
+        mlx_module = Mock()
+        mlx_module.transcribe.side_effect = RuntimeError("MLX transcription failed")
+
+        audio = np.zeros(16000, dtype=np.float32)
+        with patch.object(asr.sys, "platform", "darwin"), \
+             patch.object(asr.platform, "machine", return_value="arm64"), \
+             patch.object(asr.importlib, "import_module", return_value=mlx_module):
+            with self.assertRaisesRegex(asr.ASRError, "MLX transcription failed"):
+                asr.transcribe_audio(
+                    backend="mlx",
+                    model_name="large-v3-turbo",
+                    audio=audio,
+                    language="en",
+                    asr_device="cpu",
+                    compute_type="int8",
+                )
+
+
+class TranscribeParserContractTests(unittest.TestCase):
+    def test_asr_backend_defaults_to_ctranslate2(self):
+        args = transcribe.build_parser().parse_args(["meeting.wav"])
+
+        self.assertEqual(args.asr_backend, "ctranslate2")
+
+    def test_asr_backend_accepts_mlx(self):
+        args = transcribe.build_parser().parse_args([
+            "meeting.wav",
+            "--asr-backend",
+            "mlx",
+        ])
+
+        self.assertEqual(args.asr_backend, "mlx")
 
 
 if __name__ == "__main__":
