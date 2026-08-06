@@ -3,6 +3,7 @@ import os
 import sys
 import warnings
 from pathlib import Path
+import asr
 import whisperx
 from speaker_id import (
     _load_audio,
@@ -17,12 +18,17 @@ def format_timestamp(seconds: float) -> str:
     s = int(seconds % 60)
     return f"{h:02d}:{m:02d}:{s:02d}"
 
-def main():
-    warnings.filterwarnings("ignore", category=UserWarning, module="pyannote")
+def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="Transcribe a meeting with diarization.")
     parser.add_argument("input", help="Path to audio/video file (mkv, mp4, wav, etc.)")
     parser.add_argument("--model", default="large-v3", help="Whisper model size")
     parser.add_argument("--language", default="en", help="Language code, or 'auto'")
+    parser.add_argument(
+        "--asr-backend",
+        choices=("ctranslate2", "mlx"),
+        default="ctranslate2",
+        help="ASR backend (default: ctranslate2)",
+    )
     parser.add_argument("--min-speakers", type=int, default=None)
     parser.add_argument("--max-speakers", type=int, default=None)
     parser.add_argument("--output-dir", default=None, help="Defaults to input file's folder")
@@ -36,7 +42,11 @@ def main():
     )
     parser.add_argument("--id-threshold", type=float, default=0.65,
                         help="Cosine similarity threshold for speaker ID (default: 0.65)")
-    args = parser.parse_args()
+    return parser
+
+def main():
+    warnings.filterwarnings("ignore", category=UserWarning, module="pyannote")
+    args = build_parser().parse_args()
 
     input_path = Path(args.input).resolve()
     if not input_path.exists():
@@ -53,27 +63,35 @@ def main():
     asr_device = resolve_asr_device()
     torch_device = resolve_torch_device(args.torch_device)
     compute_type = "float16" if asr_device == "cuda" else "int8"
-    print(
-        f"[1/4] Loading Whisper {args.model} on "
-        f"{asr_device} ({compute_type}); "
-        f"PyTorch stages on {torch_device}..."
-    )
-
-    model = whisperx.load_model(
-        args.model,
-        device=asr_device,
-        compute_type=compute_type,
-        language=None if args.language == "auto" else args.language,
-    )
+    if args.asr_backend == "mlx":
+        print(
+            f"[1/4] Loading Whisper {args.model} with MLX backend; "
+            f"PyTorch stages on {torch_device}..."
+        )
+    else:
+        print(
+            f"[1/4] Loading Whisper {args.model} with CTranslate2 backend on "
+            f"{asr_device} ({compute_type}); PyTorch stages on {torch_device}..."
+        )
 
     print(f"[2/4] Transcribing {input_path.name}...")
     audio = _load_audio(str(input_path))
-    result = model.transcribe(audio, batch_size=16)
+    try:
+        result = asr.transcribe_audio(
+            backend=args.asr_backend,
+            model_name=args.model,
+            audio=audio,
+            language=None if args.language == "auto" else args.language,
+            asr_device=asr_device,
+            compute_type=compute_type,
+            batch_size=16,
+        )
+    except asr.ASRError as exc:
+        sys.exit(str(exc))
     detected_language = result["language"]
     print(f"      Detected language: {detected_language}")
 
     # Free VRAM before loading next model
-    del model
     empty_device_cache(asr_device)
 
     print("[3/4] Aligning word-level timestamps...")
