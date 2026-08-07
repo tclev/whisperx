@@ -4,7 +4,7 @@
 # Windows / Linux with NVIDIA GPU (CUDA 12.8):
 #   pip install torch torchaudio --extra-index-url https://download.pytorch.org/whl/cu128
 #
-# macOS or CPU-only:
+# macOS (Apple Silicon uses MPS) or CPU-only:
 #   pip install torch torchaudio
 #
 # After installing PyTorch, install the rest:
@@ -13,5 +13,6 @@
 whisperx>=3.8.6
 pyannote.audio>=4.0.7
 faster-whisper>=1.2.1
+mlx-whisper; sys_platform == "darwin" and platform_machine == "arm64"
 numpy>=2.4.0
 pandas>=3.0.0
