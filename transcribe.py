@@ -5,11 +5,13 @@ import warnings
 from pathlib import Path
 import asr
 import whisperx
-from speaker_id import (
-    _load_audio,
+from speaker_id import _load_audio
+from device import (
+    TORCH_DEVICE_CHOICES,
     empty_device_cache,
     resolve_asr_device,
     resolve_torch_device,
+    with_mps_fallback,
 )
 
 def format_timestamp(seconds: float) -> str:
@@ -36,7 +38,7 @@ def build_parser() -> argparse.ArgumentParser:
                         help="Speaker profiles JSON for auto-identification (from speaker_id.py)")
     parser.add_argument(
         "--torch-device",
-        choices=("auto", "cpu", "mps"),
+        choices=TORCH_DEVICE_CHOICES,
         default="auto",
         help="PyTorch device for alignment/diarization (default: auto)",
     )
@@ -61,7 +63,10 @@ def main():
         sys.exit("HF_TOKEN environment variable not set.")
 
     asr_device = resolve_asr_device()
-    torch_device = resolve_torch_device(args.torch_device)
+    try:
+        torch_device = resolve_torch_device(args.torch_device)
+    except ValueError as exc:
+        sys.exit(str(exc))
     compute_type = "float16" if asr_device == "cuda" else "int8"
     if args.asr_backend == "mlx":
         print(
@@ -95,27 +100,36 @@ def main():
     empty_device_cache(asr_device)
 
     print("[3/4] Aligning word-level timestamps...")
-    align_model, metadata = whisperx.load_align_model(
-        language_code=detected_language, device=torch_device
-    )
-    result = whisperx.align(
-        result["segments"], align_model, metadata, audio, torch_device,
-        return_char_alignments=False,
-    )
-    del align_model
-    empty_device_cache(torch_device)
+    segments = result["segments"]
+
+    def run_align(dev):
+        # align_model is freed when this returns and the local goes out of scope.
+        align_model, metadata = whisperx.load_align_model(
+            language_code=detected_language, device=dev
+        )
+        return whisperx.align(
+            segments, align_model, metadata, audio, dev,
+            return_char_alignments=False,
+        )
+
+    result, align_device = with_mps_fallback(torch_device, "alignment", run_align)
+    empty_device_cache(align_device)
 
     print("[4/4] Running speaker diarization...")
-    diarize_model = whisperx.diarize.DiarizationPipeline(
-        token=hf_token, device=torch_device
-    )
     return_emb = args.profiles is not None
-    diarize_result = diarize_model(
-        audio,
-        min_speakers=args.min_speakers,
-        max_speakers=args.max_speakers,
-        return_embeddings=return_emb,
-    )
+
+    def run_diarize(dev):
+        diarize_model = whisperx.diarize.DiarizationPipeline(
+            token=hf_token, device=dev
+        )
+        return diarize_model(
+            audio,
+            min_speakers=args.min_speakers,
+            max_speakers=args.max_speakers,
+            return_embeddings=return_emb,
+        )
+
+    diarize_result, _ = with_mps_fallback(torch_device, "diarization", run_diarize)
     if return_emb:
         diarize_segments, speaker_embeddings = diarize_result
     else:

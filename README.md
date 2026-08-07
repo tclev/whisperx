@@ -4,16 +4,18 @@ Transcribes audio/video files with word-level timestamps, speaker diarization, a
 
 ## Prerequisites
 
-- Python 3.10–3.12
-- An NVIDIA GPU, Apple Silicon Mac, or CPU
-- [ffmpeg](https://ffmpeg.org/) — install via `winget install ffmpeg` on Windows
+- **Python 3.10–3.13** (whisperx does not yet support 3.14 — check with `python --version`)
+- An NVIDIA GPU (recommended), Apple Silicon, or CPU. On Apple Silicon, alignment
+  and diarization can use MPS, and ASR can optionally use MLX — see below.
+- [ffmpeg](https://ffmpeg.org/) — `winget install ffmpeg` on Windows, `brew install ffmpeg` on macOS
 - A [Hugging Face](https://huggingface.co/) account and access token
   - Accept the model terms at: https://huggingface.co/pyannote/speaker-diarization-community-1
 
 ## Setup
 
 ```bash
-# 1. Create and activate a virtual environment
+# 1. Create and activate a virtual environment (use python3.12 or python3.13 explicitly if
+#    your default `python` resolves to 3.14 or newer)
 python -m venv .venv
 
 # Windows
@@ -21,10 +23,18 @@ python -m venv .venv
 # macOS / Linux
 source .venv/bin/activate
 
-# 2. Install dependencies
+# 2. Install PyTorch — pick ONE:
+
+# Windows / Linux with an NVIDIA GPU (CUDA 12.8):
+pip install torch torchaudio --extra-index-url https://download.pytorch.org/whl/cu128
+
+# macOS or CPU-only:
+pip install torch torchaudio
+
+# 3. Install the rest of the dependencies
 pip install -r requirements.txt
 
-# 3. Set your Hugging Face token
+# 4. Set your Hugging Face token
 # Windows (PowerShell)
 $env:HF_TOKEN = "hf_your_token_here"
 # macOS / Linux
@@ -62,13 +72,35 @@ Options:
 --min-speakers / --max-speakers   Constrain speaker count
 --output-dir  Write output to a specific folder
 --profiles    Path to a speaker profiles JSON for auto-identification
---torch-device PyTorch device for alignment/diarization: auto, cpu, or mps
+--torch-device PyTorch device for alignment/diarization: auto, cpu, cuda, or mps
 ```
 
-On Apple Silicon, `--torch-device auto` keeps Whisper transcription on the
-CPU using INT8 CTranslate2 inference and uses MPS for PyTorch-based alignment
-and diarization when available. Use `--torch-device cpu` to disable MPS, or
-`--torch-device mps` to require MPS.
+#### Apple Silicon
+
+Two independent choices, because they cover different stages:
+
+| Stage | Flag | Options on Apple Silicon |
+| --- | --- | --- |
+| ASR (transcription) | `--asr-backend` | `ctranslate2` (CPU/INT8) or `mlx` (GPU) |
+| Alignment + diarization | `--torch-device` | `cpu` or `mps` |
+
+CTranslate2 has no MPS backend, so with the default `--asr-backend ctranslate2`
+transcription runs on the CPU. `--asr-backend mlx` moves it onto the GPU
+instead. Either way the PyTorch stages are governed separately by
+`--torch-device`, which `auto` resolves to MPS when available.
+
+Use `--torch-device cpu` to disable MPS, or `--torch-device mps` to require it
+(the run fails immediately if MPS is unavailable, rather than silently using
+the CPU).
+
+Some pyannote and wav2vec2 ops still have no MPS kernel depending on your torch
+build. If one is hit, that stage automatically retries on the CPU and prints a
+warning rather than losing the run. To let individual ops fall back instead of
+moving the whole stage, set `PYTORCH_ENABLE_MPS_FALLBACK=1` before running:
+
+```bash
+PYTORCH_ENABLE_MPS_FALLBACK=1 python transcribe.py "meeting.mp3"
+```
 
 ---
 
@@ -81,6 +113,13 @@ profile file, place `--profiles <file>.json` before the subcommand, for example:
 
 ```bash
 python speaker_id.py --profiles profiles/game-a.json enroll "meeting.mp3"
+```
+
+`--torch-device` works the same way here as it does for `transcribe.py`, and
+likewise must come before the subcommand:
+
+```bash
+python speaker_id.py --torch-device cpu enroll "meeting.mp3"
 ```
 
 **1. Enroll speakers from a known recording:**
@@ -123,13 +162,33 @@ The `--threshold` flag on `identify` controls match sensitivity (default: 0.65, 
 
 ---
 
-### CPU-only setup
+### Troubleshooting
 
-If you don't have an NVIDIA GPU, uncomment the CPU-only PyTorch index line in
-`requirements.txt` before installing:
-
+**`ERROR: Could not find a version that satisfies the requirement whisperx`**
+Your Python version is too new (3.14+) or too old (<3.10). Recreate the venv with Python 3.12 or 3.13:
+```bash
+# macOS, via pyenv
+brew install pyenv
+pyenv install 3.12
+pyenv local 3.12
+python -m venv .venv
 ```
---extra-index-url https://download.pytorch.org/whl/cpu
-```
 
-Transcription will be slower but otherwise fully functional.
+**CPU-only / no NVIDIA GPU**
+Just run `pip install torch torchaudio` (no `--extra-index-url`) in step 2 above. Transcription will be slower but otherwise fully functional.
+
+**`MPS was requested but is not available in this environment.`**
+You passed `--torch-device mps` on a machine without a usable MPS backend. Drop
+the flag to fall back automatically, or check that you're on Apple Silicon with
+a PyPI (not CPU-index) torch wheel.
+
+---
+
+## Running tests
+
+Device-selection and ASR-backend logic are covered by unit tests that mock the
+torch backends and MLX, so they run anywhere — no GPU, no model downloads:
+
+```bash
+python -m unittest discover -s tests -t .
+```

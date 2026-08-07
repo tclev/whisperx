@@ -38,49 +38,14 @@ from typing import Optional
 
 import numpy as np
 import pandas as pd
-import torch
 
 import whisperx
 import whisperx.diarize
+from device import TORCH_DEVICE_CHOICES, resolve_torch_device
 
 warnings.filterwarnings("ignore", category=UserWarning, module="pyannote")
 
 DEFAULT_PROFILES = "speaker_profiles.json"
-
-
-def resolve_asr_device() -> str:
-    """Return a device supported by faster-whisper/CTranslate2."""
-    return "cuda" if torch.cuda.is_available() else "cpu"
-
-
-def resolve_torch_device(preference: str = "auto") -> str:
-    """Return the PyTorch device for alignment and diarization."""
-    mps_backend = getattr(torch.backends, "mps", None)
-    mps_available = mps_backend is not None and mps_backend.is_available()
-
-    if preference == "cpu":
-        return "cpu"
-
-    if preference == "mps":
-        if not mps_available:
-            sys.exit("MPS was requested but is not available in this Python environment.")
-        return "mps"
-
-    if torch.cuda.is_available():
-        return "cuda"
-
-    if mps_available:
-        return "mps"
-
-    return "cpu"
-
-
-def empty_device_cache(device: str) -> None:
-    """Release cached allocations for a PyTorch device."""
-    if device == "cuda":
-        torch.cuda.empty_cache()
-    elif device == "mps":
-        torch.mps.empty_cache()
 
 
 def cosine_similarity(a: list[float], b: list[float]) -> float:
@@ -251,7 +216,7 @@ def cmd_enroll(args):
     if not hf_token:
         sys.exit("HF_TOKEN environment variable not set.")
 
-    device = resolve_torch_device(args.torch_device)
+    device = args.torch_device
     embeddings, diarize_df = extract_embeddings(
         args.input, hf_token, device,
         min_speakers=args.min_speakers,
@@ -306,7 +271,7 @@ def cmd_identify(args):
     if not profiles.get("speakers"):
         sys.exit(f"No enrolled speakers in {args.profiles}. Run 'enroll' first.")
 
-    device = resolve_torch_device(args.torch_device)
+    device = args.torch_device
     embeddings, _ = extract_embeddings(
         args.input, hf_token, device,
         min_speakers=args.min_speakers,
@@ -416,7 +381,7 @@ def main():
                         help=f"Path to speaker profiles JSON (default: {DEFAULT_PROFILES})")
     parser.add_argument(
         "--torch-device",
-        choices=("auto", "cpu", "mps"),
+        choices=TORCH_DEVICE_CHOICES,
         default="auto",
         help="PyTorch device for diarization (default: auto)",
     )
@@ -446,6 +411,12 @@ def main():
     p_rm.add_argument("name", help="Speaker name to remove")
 
     args = parser.parse_args()
+
+    # Resolve once, up front, so an unavailable device fails before any work.
+    try:
+        args.torch_device = resolve_torch_device(args.torch_device)
+    except ValueError as exc:
+        sys.exit(str(exc))
 
     if args.command == "enroll":
         cmd_enroll(args)
