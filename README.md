@@ -65,6 +65,50 @@ alignment and diarization continue to use PyTorch and the existing
 
 Outputs `meeting.transcript.txt` and `meeting.segments.json` in the same folder as the audio file.
 
+To record pipeline performance, add `--timings`:
+
+```bash
+python transcribe.py "meeting.mp3" --model large-v3-turbo --timings
+```
+
+To override pyannote's speaker-embedding batch size, add
+`--diarization-embedding-batch-size 64`:
+
+```bash
+python transcribe.py "meeting.mp3" --model large-v3-turbo --timings \
+  --diarization-embedding-batch-size 64
+```
+
+When omitted, the flag preserves pyannote's configured default (32). Any
+positive integer may be supplied; larger values may increase memory use and
+can be benchmarked with `--timings`. Timing JSON records the effective value
+as `diarization_embedding_batch_size`.
+
+This also writes the sibling file `meeting.timings.json` beside the transcript
+and segments files. Its stage values are wall-clock durations for audio
+decoding, ASR, alignment, diarization, speaker-profile matching, output
+writing, and the total run. Use timing files from cached CTranslate2 and MLX
+runs with the same input and model to compare backends; the backend and device
+metadata in each file identifies the run being compared. `torch_device` is the
+resolved device preference; `alignment_device` and `diarization_device` record
+the device actually used by each PyTorch stage after any MPS fallback.
+
+The diarization timing fields are:
+
+```
+diarization_model_loading_seconds
+diarization_segmentation_seconds
+diarization_embedding_seconds
+diarization_postprocessing_seconds
+diarization_seconds
+```
+
+`diarization_seconds` is the end-to-end aggregate. The other four fields show
+where that time is spent: model loading, pyannote segmentation, speaker
+embedding inference, and result postprocessing. Segmentation and embedding
+use WhisperX's existing pyannote progress phases. These fields are diagnostic
+only and do not change diarization behavior.
+
 Options:
 ```
 --model       Whisper model size: tiny, base, small, medium, large-v3, large-v3-turbo (default: large-v3)
@@ -73,6 +117,9 @@ Options:
 --output-dir  Write output to a specific folder
 --profiles    Path to a speaker profiles JSON for auto-identification
 --torch-device PyTorch device for alignment/diarization: auto, cpu, cuda, or mps
+--diarization-embedding-batch-size
+              Override pyannote speaker-embedding batch size; must be positive
+--timings     Write a sibling .timings.json performance report
 ```
 
 #### Apple Silicon
